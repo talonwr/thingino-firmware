@@ -5,30 +5,132 @@
 # address is configured, so it is not subject to the boot-time race
 # that S43mounts has (an interface with a static address reports "up"
 # via ip before the PHY has negotiated a carrier).
+#
+# An address being configured does not mean the server answers yet: on
+# Wi-Fi the first attempt can still lose to association/DHCP settling,
+# and the NAS may itself be booting after a power cut. When the first
+# attempt fails, a detached retry loop keeps trying with a backoff until
+# the share mounts, so the camera heals without a login or a reboot.
+# The hook itself never waits: ifup must not block on a slow server.
+#
+# Optional thingino.json knobs:
+#   nfs_retry_delay  first delay in seconds (default 10), doubled after
+#                    each failure up to nfs_retry_max_delay (default 300)
+#   nfs_retry_count  attempts after the first one, 0 = keep trying
+#                    (default 0)
 
-NFS_MOUNT="/mnt/nfs"
+NFS_MOUNT="${NFS_MOUNT:-/mnt/nfs}"
+NFS_RETRY_PID="${NFS_RETRY_PID:-/run/mount_nfs.pid}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/thingino.json}"
+
+conf() {
+	jct "$CONFIG_FILE" get "$1" 2>/dev/null
+}
+
+uint_or() {
+	case "$1" in
+		'' | *[!0-9]*) echo "$2" ;;
+		*) echo "$1" ;;
+	esac
+}
+
+log() {
+	logger -t mount_nfs "$*"
+}
+
+# Only act when the server is routable, so we do not fire on a secondary
+# link (e.g. usb0) before the NFS path exists. ip route get needs the
+# bare host, not the host:path NFS spec.
+route_ok() {
+	ip route get "${1%%:*}" >/dev/null 2>&1
+}
+
+# One attempt. On failure, mount's own message goes to the log so
+# "access denied" can be told apart from "no route" or "timed out".
+try_mount() {
+	# hard, not soft: a soft mount aborts a stalled write after ~9s and
+	# returns EIO, which silently corrupts recordings (1 MiB holes where
+	# the MP4 init segment lives). hard blocks instead of losing data.
+	if err=$(mount -o nolock,hard,timeo=30,retrans=2 "$1" "$NFS_MOUNT" 2>&1); then
+		return 0
+	fi
+	log "Failed to mount $1 on $NFS_MOUNT: ${err:-mount returned an error}"
+	return 1
+}
+
+retry_running() {
+	[ -f "$NFS_RETRY_PID" ] || return 1
+	pid=$(cat "$NFS_RETRY_PID" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null
+}
+
+retry_loop() {
+	echo $$ >"$NFS_RETRY_PID"
+	# Leave the pid file alone if a newer loop has taken it over.
+	trap '[ "$(cat "$NFS_RETRY_PID" 2>/dev/null)" = "$$" ] && rm -f "$NFS_RETRY_PID"' EXIT
+	# sleep runs in the background so a TERM from if-post-down ends the
+	# loop at once instead of after the current (up to 5 min) delay.
+	trap '[ -n "$sleep_pid" ] && kill "$sleep_pid" 2>/dev/null; exit 0' INT TERM
+	sleep_pid=
+
+	delay=$(uint_or "$(conf nfs_retry_delay)" 10)
+	max_delay=$(uint_or "$(conf nfs_retry_max_delay)" 300)
+	count=$(uint_or "$(conf nfs_retry_count)" 0)
+	[ "$delay" -ge 1 ] || delay=1
+	[ "$max_delay" -ge "$delay" ] || max_delay=$delay
+
+	n=0
+	while [ "$count" -eq 0 ] || [ "$n" -lt "$count" ]; do
+		sleep "$delay" &
+		sleep_pid=$!
+		wait "$sleep_pid"
+		sleep_pid=
+		n=$((n + 1))
+
+		mountpoint -q "$NFS_MOUNT" && exit 0
+
+		# Re-read every time: the share may be changed or cleared while
+		# we wait, and clearing it is how a user turns the retry off.
+		nfs_share=$(conf nfs_share)
+		[ -n "$nfs_share" ] || exit 0
+
+		if route_ok "$nfs_share" && try_mount "$nfs_share"; then
+			log "Mounted $nfs_share on $NFS_MOUNT after $n retries"
+			exit 0
+		fi
+
+		delay=$((delay * 2))
+		[ "$delay" -le "$max_delay" ] || delay=$max_delay
+	done
+
+	log "Giving up on $NFS_MOUNT after $n retries"
+	exit 1
+}
+
+if [ "$1" = "--retry" ]; then
+	retry_loop
+fi
 
 [ -d "$NFS_MOUNT" ] || mkdir -p "$NFS_MOUNT"
 
-nfs_share="$(jct /etc/thingino.json get nfs_share 2>/dev/null)"
+nfs_share="$(conf nfs_share)"
 [ -n "$nfs_share" ] || exit 0
 
-# Only act for the interface that carries the default route, so we do
-# not fire on a secondary link (e.g. usb0) before the NFS path exists.
-# ip route get needs the bare host, not the host:path NFS spec.
-nfs_host="${nfs_share%%:*}"
-if ! ip route get "$nfs_host" >/dev/null 2>&1; then
-	exit 0
-fi
+route_ok "$nfs_share" || exit 0
 
 if mountpoint -q "$NFS_MOUNT"; then
 	exit 0
 fi
 
-# hard, not soft: a soft mount aborts a stalled write after ~9s and
-# returns EIO, which silently corrupts recordings (1 MiB holes where
-# the MP4 init segment lives). hard blocks instead of losing data.
-mount -o nolock,hard,timeo=30,retrans=2 "$nfs_share" "$NFS_MOUNT" &&
+if try_mount "$nfs_share"; then
 	echo -c 240 -e "- Mounted $nfs_share on $NFS_MOUNT"
+	exit 0
+fi
+
+# Another interface coming up must not start a second loop.
+if ! retry_running; then
+	log "Will keep retrying $nfs_share in the background"
+	setsid "$0" --retry </dev/null >/dev/null 2>&1 &
+fi
 
 exit 0
