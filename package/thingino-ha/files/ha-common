@@ -423,6 +423,16 @@ ha_json_escape() {
 
 HA_AVAIL_TOPIC="cameras/${HA_CAMERA_ID}/status"
 
+# Re-assert retained 'online'. A broker reconnect inside mosquitto_sub fires
+# the LWT 'offline' without ha-commands exiting, and nothing else would undo
+# it. Goes through ha-mqtt-pubd, so it costs no new connection.
+ha_pub_online() {
+	local tmpfile
+	tmpfile=$(mktemp /tmp/ha_avail.XXXXXX) || return 1
+	printf 'online' > "$tmpfile"
+	_ha_pub_exec 1 avail "$HA_AVAIL_TOPIC" "$tmpfile"
+}
+
 # ---------------------------------------------------------------------------
 # Streamer access
 # Every streamer call goes through agentctl, whose backend adapter is

@@ -30,10 +30,8 @@ FORCE=0
 # at the end with rate limiting instead of firing simultaneously.
 ha_pub_begin
 
-# Assert availability on startup sync only. The 'online' message is retained
-# by the broker, ha-commands re-publishes it after every reconnect, and the
-# LWT 'offline' is not retained — so re-asserting it on every poll cycle
-# would only add a needless MQTT connection every state_interval seconds.
+# Assert availability on startup sync only; after that ha-daemon re-asserts
+# it once a minute through ha-mqtt-pubd (see ha_pub_online).
 if [ "$FORCE" = "1" ]; then
 	mpub=$(ha_mpub_cmd state)
 	eval "$mpub -r -t '${HA_AVAIL_TOPIC}' -m 'online'"

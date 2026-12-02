@@ -197,12 +197,21 @@ case "$DISC_INTERVAL" in
 esac
 [ "$DISC_INTERVAL" -lt 60 ] && DISC_INTERVAL=60
 
+AVAIL_INTERVAL=60
+
 elapsed=0
+avail_elapsed=0
 while true; do
 	sleep "$STATE_INTERVAL"
 	elapsed=$((elapsed + STATE_INTERVAL))
+	avail_elapsed=$((avail_elapsed + STATE_INTERVAL))
 	# No "force" argument: only publishes entities that changed since last poll.
 	ha-state
+	# Runs in this process, so cleanup's 'offline' is always the last word.
+	if [ "$avail_elapsed" -ge "$AVAIL_INTERVAL" ]; then
+		ha_pub_online
+		avail_elapsed=0
+	fi
 	if [ "$elapsed" -ge "$DISC_INTERVAL" ]; then
 		ha-discovery
 		elapsed=0
