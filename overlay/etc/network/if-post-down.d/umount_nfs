@@ -4,9 +4,19 @@
 # detaches now and lets in-flight writers drain instead of blocking
 # the interface teardown.
 
-NFS_MOUNT="/mnt/nfs"
+NFS_MOUNT="${NFS_MOUNT:-/mnt/nfs}"
+NFS_RETRY_PID="${NFS_RETRY_PID:-/run/mount_nfs.pid}"
+CONFIG_FILE="${CONFIG_FILE:-/etc/thingino.json}"
 
-nfs_share="$(jct /etc/thingino.json get nfs_share 2>/dev/null)"
+# Stop a pending mount_nfs retry loop: the link it was waiting on is
+# gone, and the next if-up starts a fresh one.
+if [ -f "$NFS_RETRY_PID" ]; then
+	pid=$(cat "$NFS_RETRY_PID" 2>/dev/null)
+	[ -n "$pid" ] && kill "$pid" 2>/dev/null
+	rm -f "$NFS_RETRY_PID"
+fi
+
+nfs_share="$(jct "$CONFIG_FILE" get nfs_share 2>/dev/null)"
 [ -n "$nfs_share" ] || exit 0
 
 if mountpoint -q "$NFS_MOUNT"; then
