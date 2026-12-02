@@ -1,0 +1,26 @@
+#!/bin/sh
+# Store the current pan/tilt position as the home (initial) position,
+# which is the first entry of motors.presets. Called by ONVIF
+# SetHomePosition.
+
+MOTORS_CONFIG="/etc/thingino.json"
+
+pos=$(motors -p 2>/dev/null)
+x=$(echo "$pos" | cut -d, -f1)
+y=$(echo "$pos" | cut -d, -f2)
+case "$x,$y" in
+	*[!0-9,]* | ,* | *,)
+		echo "Error: failed to get coordinates from motors -p" >&2
+		exit 1
+		;;
+esac
+
+id=$(jct "$MOTORS_CONFIG" get motors.presets.0.id 2>/dev/null)
+if [ -n "$id" ]; then
+	ptz_presets -a "$id" "" "$x" "$y" >/dev/null || exit 1
+else
+	ptz_presets -a 0 "Home" "$x" "$y" >/dev/null || exit 1
+fi
+
+logger -t ptz_set_home "Home position set to $x,$y"
+exit 0
