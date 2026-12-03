@@ -6,6 +6,7 @@ WLAN_MODULE_NAME="@WLAN_MODULE_NAME@"
 # that later has no usable route can bring the wireless back instead of
 # leaving the camera with no network at all.
 STOPPED_FLAG="/run/wired_gateway_stopped"
+GUARD_PID="/run/wired_gateway_guard.pid"
 
 # Wired uplinks are the on-board and USB Ethernet ports. The WLAN and an AP
 # interface are not candidates, and neither is a loopback.
@@ -92,6 +93,7 @@ stop_wireless() {
 	@endif@
 	@endif@
 	touch "$STOPPED_FLAG"
+	start_guard
 	start_web_server
 }
 
@@ -110,6 +112,89 @@ start_wireless() {
 	if [ -f /run/portal_pending ]; then
 		/etc/init.d/S38wpa_supplicant portal_confirmed
 	fi
+}
+
+log() {
+	logger -t wired-gateway "$*" 2>/dev/null || echo "$*" >&2
+}
+
+eth_setting() {
+	local value
+
+	value=$(jct /etc/thingino.json get "eth.$1" 2>/dev/null)
+	case "$value" in
+		"" | null) echo "$2" ;;
+		*) echo "$value" ;;
+	esac
+}
+
+in_portal() {
+	[ -f /run/portal_pending ] || [ -f /run/portal_mode ]
+}
+
+# ifplugd only sees the carrier. A wired link that stays up but loses its
+# lease or its upstream needs a probe: the gateway by default, a host from
+# eth.guard_probe, or "none" for the route alone.
+wired_uplink_usable() {
+	local probe="$1"
+
+	has_any_wired_uplink || return 1
+	case "$probe" in
+		none) return 0 ;;
+		gateway | "")
+			probe=$(ip -4 route show default 2>/dev/null | awk '{
+				for (i = 1; i < NF; i++) if ($i == "via") { print $(i + 1); exit }
+			}')
+			[ -n "$probe" ] || return 0
+			;;
+	esac
+	ping -c 1 -W 2 "$probe" >/dev/null 2>&1
+}
+
+guard() {
+	local interval timeout reboot_after probe down=0
+
+	interval=$(eth_setting guard_interval 30)
+	timeout=$(eth_setting guard_timeout 120)
+	reboot_after=$(eth_setting guard_reboot 0)
+	probe=$(eth_setting guard_probe gateway)
+	[ "$interval" -gt 0 ] 2>/dev/null || return 0
+
+	while [ -f "$STOPPED_FLAG" ]; do
+		sleep "$interval"
+		[ -f "$STOPPED_FLAG" ] || return 0
+		if in_portal || wired_uplink_usable "$probe"; then
+			down=0
+			continue
+		fi
+		down=$((down + interval))
+		[ "$down" -ge "$timeout" ] || continue
+		log "wired uplink unusable for ${down}s, bringing the wireless back"
+		start_wireless
+		break
+	done
+	[ -f "$STOPPED_FLAG" ] && return 0
+
+	[ "$reboot_after" -gt 0 ] 2>/dev/null || return 0
+	down=0
+	while [ "$down" -lt "$reboot_after" ]; do
+		sleep "$interval"
+		if in_portal || [ -f "$STOPPED_FLAG" ] || ip route show default 2>/dev/null | grep -q .; then
+			return 0
+		fi
+		down=$((down + interval))
+	done
+	log "no uplink on any interface for ${down}s, rebooting"
+	reboot
+}
+
+start_guard() {
+	local pid
+
+	pid=$(cat "$GUARD_PID" 2>/dev/null)
+	[ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+	"$0" guard </dev/null >/dev/null 2>&1 &
+	echo $! >"$GUARD_PID"
 }
 
 watch_wired_uplink() {
@@ -193,6 +278,10 @@ case "$1" in
 		;;
 	recheck)
 		recheck "$2"
+		;;
+	guard)
+		guard
+		rm -f "$GUARD_PID"
 		;;
 esac
 
