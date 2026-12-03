@@ -2561,9 +2561,17 @@ function initPasswordRevealToggles(root = document) {
     // setup speaker button handler
     const spkBtn = $("#speaker");
     if (spkBtn) {
-      spkBtn.addEventListener("click", (ev) => {
+      spkBtn.addEventListener("click", async (ev) => {
         ev.preventDefault();
-        toggleAudio("speaker", !spkBtn.classList.contains("active"));
+        const enable = !spkBtn.classList.contains("active");
+        if (
+          !enable &&
+          !(await confirm(
+            "The speaker is a camera setting, not a setting of this page. Turning it off also removes the ONVIF audio backchannel (two-way audio) for every client. Turn the camera speaker off?",
+          ))
+        )
+          return;
+        toggleAudio("speaker", enable);
       });
     }
 

@@ -404,7 +404,7 @@
     // Microphone button
     const micButton = createButton({
       id: "microphone",
-      title: "Microphone",
+      title: "Camera microphone (camera setting, affects every client)",
       icon: "bi bi-mic",
       label: "Mic",
     });
@@ -412,7 +412,8 @@
     // Speaker button
     const spkButton = createButton({
       id: "speaker",
-      title: "Speaker",
+      title:
+        "Camera speaker (camera setting, off also removes the ONVIF audio backchannel for every client)",
       icon: "bi bi-volume-up",
       label: "Speaker",
     });
